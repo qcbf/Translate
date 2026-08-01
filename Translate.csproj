@@ -20,7 +20,6 @@
         <HttpActivityPropagationSupport>false</HttpActivityPropagationSupport>
         <MetricsSupport>false</MetricsSupport>
         <EnableUnsafeBinaryFormatterSerialization>false</EnableUnsafeBinaryFormatterSerialization>
-        <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
         <StackTraceSupport>false</StackTraceSupport>
         <OptimizationPreference>Size</OptimizationPreference>
     </PropertyGroup>
@@ -33,8 +32,14 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3240.44" />
+        <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4078.44" />
     </ItemGroup>
+
+    <Target Name="RemoveUnusedWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+        <ItemGroup>
+            <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+        </ItemGroup>
+    </Target>
 
     <Target Name="RemoveWebView2XmlDocs" AfterTargets="Publish">
         <ItemGroup>

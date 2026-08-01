@@ -1,8 +1,7 @@
 using System.Drawing;
-using System.Reflection;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
-using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -10,388 +9,316 @@ namespace Translate;
 
 internal static class Program
 {
-    private const string SearchInputScript = "(() => { const ipt = document.querySelector('#search_input'); if (ipt) { window.scrollTo(0, 0); ipt.focus(); ipt.select(); } })();";
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint GetModuleHandle(string? lpModuleName);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern bool ReleaseCapture();
-
-    [DllImport("user32.dll")]
-    private static extern nint SendMessage(nint hWnd, int msg, int wParam, int lParam);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern nint SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, nint hMod, uint dwThreadId);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UnhookWindowsHookEx(nint hhk);
-
-    [DllImport("user32.dll")]
-    private static extern nint CallNextHookEx(nint hhk, int nCode, nuint wParam, nint lParam);
-
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int vKey);
-
-    private const string TargetUrl = "https://dict.youdao.com/result?word=.";
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string AutoStartValueName = "Translate";
-    private const string AutoStartMinimizedArgument = "--autostart-minimized";
-    private const int WhKeyboardLl = 13;
-    private const uint WmKeyDown = 0x0100;
-    private const uint WmKeyUp = 0x0101;
-    private const uint WmSysKeyDown = 0x0104;
-    private const uint WmSysKeyUp = 0x0105;
-    private const int VkControl = 0x11;
-    private const int VkMenu = 0x12;
-    private const int VkShift = 0x10;
-    private const int VkLWin = 0x5B;
-    private const int VkRWin = 0x5C;
-    private const uint VkLeft = 0x25;
-    private const uint VkUp = 0x26;
-    private const uint VkRight = 0x27;
-    private const uint VkDown = 0x28;
-    private const uint VkEscape = 0x1B;
-    private const uint VkT = 0x54;
-    private const int WindowMoveStep = 20;
-    private const uint SwpNoMove = 0x0002;
-    private const uint SwpNoSize = 0x0001;
-    private const uint SwpShowWindow = 0x0040;
-    private const int WmNclbuttondown = 0x00A1;
-    private const int WmNchittest = 0x0084;
-    private const int HtCaption = 0x0002;
-    private const int HtClient = 0x0001;
-    private const int HtLeft = 0x000A;
-    private const int HtRight = 0x000B;
-    private const int HtTop = 0x000C;
-    private const int HtTopLeft = 0x000D;
-    private const int HtTopRight = 0x000E;
-    private const int HtBottom = 0x000F;
-    private const int HtBottomLeft = 0x0010;
-    private const int HtBottomRight = 0x0011;
-    private const int TitleBarHeight = 32;
-    private const int CaptionButtonWidth = 46;
-    private const int HelpButtonWidth = 52;
-    private const int ResizeBorderThickness = 8;
-
-    private static readonly nint HwndTopMost = new(-1);
-    private static readonly nint HwndNotTopMost = new(-2);
-
-    private static LowLevelKeyboardProc? _keyboardProc;
-    private static nint _keyboardHookHandle;
-    private static ShellForm.MoveDirection? _activeMoveDirection;
-    private static bool _launchFromAutoStart;
-
-    private delegate nint LowLevelKeyboardProc(int nCode, nuint wParam, nint lParam);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KbdLlHookStruct
-    {
-        public uint VkCode;
-        public uint ScanCode;
-        public uint Flags;
-        public uint Time;
-        public nuint DwExtraInfo;
-    }
+    private const string AutoStartArgument = "--autostart-minimized";
 
     [STAThread]
     private static void Main(string[] args)
     {
-        _launchFromAutoStart = args.Any(arg => string.Equals(arg, AutoStartMinimizedArgument, StringComparison.OrdinalIgnoreCase));
-
         ApplicationConfiguration.Initialize();
-        RegisterKeyboardHook();
-        try
-        {
-            using var form = new ShellForm();
-            Application.Run(form);
-        }
-        finally
-        {
-            UnregisterKeyboardHook();
-        }
+        Application.Run(new ShellForm(args.Contains(AutoStartArgument, StringComparer.OrdinalIgnoreCase)));
     }
 
     private sealed class ShellForm : Form
     {
-        public enum MoveDirection
-        {
-            Left,
-            Up,
-            Right,
-            Down
-        }
-
-        private readonly WebView2 _webView;
-        private readonly string _userDataFolder;
+        private const int HotKeyId = 1;
+        private readonly WebView2 _webView = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.White };
         private readonly NotifyIcon _notifyIcon;
-        private readonly ContextMenuStrip _notifyMenu;
-        private readonly System.Windows.Forms.Timer _moveTimer;
-        private readonly Panel _titleBar;
-        private readonly PictureBox _titleIcon;
-        private readonly Label _titleLabel;
-        private readonly Button _helpButton;
-        private readonly Button _minimizeButton;
-        private readonly Button _closeButton;
-        private readonly Bitmap? _cachedTitleIcon;
-        private readonly bool _startMinimizedToTray;
-        private bool _hasCompletedFirstShow;
-        private MoveDirection? _currentMoveDirection;
-        private CoreWebView2Environment? _webViewEnvironment;
+        private readonly ToolStripMenuItem _autoStartItem;
+        private readonly System.Windows.Forms.Timer _retryTimer = new() { Interval = 5000 };
+        private readonly Bitmap? _titleIconImage;
+        private bool _shown;
+        private bool _exitRequested;
+        private bool _pageLoadFailed;
+        private bool _watchingNetwork;
 
-        public static ShellForm? Instance { get; private set; }
-
-        public ShellForm()
+        public ShellForm(bool startMinimized)
         {
-            Instance = this;
-            _startMinimizedToTray = _launchFromAutoStart;
-            ShowInTaskbar = true;
-            WindowState = FormWindowState.Normal;
-            Text = Assembly.GetExecutingAssembly().GetName().Name ?? "Translate";
+            Text = "Translate";
             FormBorderStyle = FormBorderStyle.None;
             Padding = new Padding(1);
-            Width = 620;
-            Height = 520;
+            ClientSize = new Size(620, 520);
+            MinimumSize = Size;
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(620, 520);
-            Icon = LoadApplicationIcon();
             BackColor = SystemColors.AppWorkspace;
-            _userDataFolder = Path.Combine(Path.GetTempPath(), "Translate", "WebView2");
-            _cachedTitleIcon = Icon?.ToBitmap();
 
-            _webView = new WebView2
+            using (var stream = typeof(Program).Assembly.GetManifestResourceStream("app.ico"))
+            using (var icon = stream is null ? null : new Icon(stream))
             {
-                Dock = DockStyle.Fill,
-                DefaultBackgroundColor = Color.White
-            };
-
-            if (_startMinimizedToTray)
-            {
-                ShowInTaskbar = false;
-                WindowState = FormWindowState.Minimized;
-                Opacity = 0;
+                Icon = icon is null ? null : (Icon)icon.Clone();
             }
+            _titleIconImage = Icon?.ToBitmap();
 
-            _titleBar = new Panel
+            const int titleHeight = 32;
+            var titleBar = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = TitleBarHeight,
+                Height = titleHeight,
                 BackColor = SystemColors.Control
             };
-            _titleBar.MouseDown += TitleBarMouseDown;
+            titleBar.MouseDown += DragWindow;
 
-            _titleIcon = new PictureBox
+            var titleIcon = new PictureBox
             {
                 Dock = DockStyle.Left,
-                Width = TitleBarHeight,
+                Width = titleHeight,
                 SizeMode = PictureBoxSizeMode.CenterImage,
-                Image = _cachedTitleIcon
+                Image = _titleIconImage
             };
-            _titleIcon.MouseDown += TitleBarMouseDown;
+            titleIcon.MouseDown += DragWindow;
 
-            _titleLabel = new Label
+            var titleLabel = new Label
             {
-                AutoSize = false,
                 Dock = DockStyle.Fill,
                 Text = Text,
                 TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(4, 0, 0, 0)
             };
-            _titleLabel.MouseDown += TitleBarMouseDown;
+            titleLabel.MouseDown += DragWindow;
 
-            _helpButton = CreateTitleBarButton("Help", HelpButtonWidth);
-            _helpButton.Click += (_, _) => ShowHelpDialog();
+            var helpButton = CreateTitleButton("Help", 52);
+            helpButton.Click += (_, _) => MessageBox.Show(
+                this,
+                "显示/隐藏快捷键：Ctrl + Shift + Win + T\n隐藏快捷键：Esc / Ctrl + W\n移动窗口快捷键：Alt + 方向键",
+                "帮助",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+            var minimizeButton = CreateTitleButton("—", 46);
+            minimizeButton.Click += (_, _) => WindowState = FormWindowState.Minimized;
+            var closeButton = CreateTitleButton("✕", 46);
+            closeButton.Click += (_, _) => HideMainWindow();
 
-            _minimizeButton = CreateTitleBarButton("—", CaptionButtonWidth);
-            _minimizeButton.Click += (_, _) => WindowState = FormWindowState.Minimized;
+            titleBar.Controls.AddRange([titleLabel, titleIcon, helpButton, minimizeButton, closeButton]);
+            Controls.AddRange([_webView, titleBar]);
 
-            _closeButton = CreateTitleBarButton("✕", CaptionButtonWidth);
-            _closeButton.Click += (_, _) => HideMainWindow();
-
-            _notifyMenu = new ContextMenuStrip();
-            _notifyMenu.Items.Add("显示/隐藏", null, (_, _) => ToggleVisibility());
-            _notifyMenu.Items.Add(new ToolStripMenuItem("开机自启")
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("显示/隐藏", null, (_, _) => ToggleVisibility());
+            _autoStartItem = new ToolStripMenuItem("开机自启") { Checked = IsAutoStartEnabled() };
+            _autoStartItem.Click += (_, _) =>
             {
-                Checked = IsAutoStartEnabled()
-            });
-            _notifyMenu.Items[1].Click += (_, _) => ToggleAutoStart();
-            _notifyMenu.Items.Add(new ToolStripSeparator());
-            _notifyMenu.Items.Add("退出", null, (_, _) => ExitApplication());
+                SetAutoStartEnabled(!_autoStartItem.Checked);
+                _autoStartItem.Checked = IsAutoStartEnabled();
+            };
+            menu.Items.Add(_autoStartItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("退出", null, (_, _) => ExitApplication());
 
             _notifyIcon = new NotifyIcon
             {
                 Text = Text,
-                Visible = true,
-                ContextMenuStrip = _notifyMenu,
-                Icon = Icon ?? SystemIcons.Application
+                Icon = Icon ?? SystemIcons.Application,
+                ContextMenuStrip = menu,
+                Visible = true
             };
             _notifyIcon.DoubleClick += (_, _) => ShowMainWindow();
-
-            _moveTimer = new System.Windows.Forms.Timer
+            _retryTimer.Tick += (_, _) =>
             {
-                Interval = 32
+                _retryTimer.Stop();
+                RetryPageLoad();
             };
-            _moveTimer.Tick += (_, _) => MoveWindowStep();
 
-            _titleBar.Controls.Add(_titleLabel);
-            _titleBar.Controls.Add(_titleIcon);
-            _titleBar.Controls.Add(_helpButton);
-            _titleBar.Controls.Add(_minimizeButton);
-            _titleBar.Controls.Add(_closeButton);
-            Controls.Add(_webView);
-            Controls.Add(_titleBar);
             Load += OnLoadAsync;
-            Resize += OnResize;
-            FormClosing += OnFormClosing;
-            Shown += OnShown;
-            UpdateTitleBarButtons();
+            Resize += (_, _) =>
+            {
+                if (_shown && WindowState == FormWindowState.Minimized)
+                {
+                    HideMainWindow();
+                }
+            };
+            FormClosing += (_, e) =>
+            {
+                if (!_exitRequested && e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    HideMainWindow();
+                }
+            };
+            Shown += (_, _) =>
+            {
+                _shown = true;
+                if (startMinimized)
+                {
+                    BeginInvoke(HideMainWindow);
+                }
+            };
+
+            if (startMinimized)
+            {
+                ShowInTaskbar = false;
+                WindowState = FormWindowState.Minimized;
+                Opacity = 0;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            RegisterHotKey(Handle, HotKeyId, 0x400E, (uint)Keys.T);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            SetForegroundHotKeys(false);
+            UnregisterHotKey(Handle, HotKeyId);
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            SetForegroundHotKeys(true);
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            SetForegroundHotKeys(false);
+            base.OnDeactivate(e);
+        }
+
+        private void SetForegroundHotKeys(bool enabled)
+        {
+            for (var id = 2; id <= 7; id++)
+            {
+                UnregisterHotKey(Handle, id);
+            }
+            if (!enabled)
+            {
+                return;
+            }
+            RegisterHotKey(Handle, 2, 0x4000, (uint)Keys.Escape);
+            RegisterHotKey(Handle, 3, 1, (uint)Keys.Left);
+            RegisterHotKey(Handle, 4, 1, (uint)Keys.Up);
+            RegisterHotKey(Handle, 5, 1, (uint)Keys.Right);
+            RegisterHotKey(Handle, 6, 1, (uint)Keys.Down);
+            RegisterHotKey(Handle, 7, 0x4002, (uint)Keys.W);
         }
 
         private async void OnLoadAsync(object? sender, EventArgs e)
         {
             try
             {
-                Directory.CreateDirectory(_userDataFolder);
-                _webViewEnvironment ??= await CoreWebView2Environment.CreateAsync(userDataFolder: _userDataFolder);
-                await _webView.EnsureCoreWebView2Async(_webViewEnvironment);
-                var injectedScript = LoadEmbeddedScript();
-                if (!string.IsNullOrWhiteSpace(injectedScript))
+                var environment = await CoreWebView2Environment.CreateAsync(
+                    userDataFolder: Path.Combine(Path.GetTempPath(), "Translate", "WebView2"));
+                await _webView.EnsureCoreWebView2Async(environment);
+
+                await using var stream = typeof(Program).Assembly.GetManifestResourceStream("app.js");
+                if (stream is not null)
                 {
-                    await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(injectedScript);
+                    using var reader = new StreamReader(stream);
+                    await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(await reader.ReadToEndAsync());
                 }
-                _webView.CoreWebView2.WebMessageReceived += OnWebMessageReceived;
-                _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-                _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-                _webView.CoreWebView2.Settings.AreDevToolsEnabled = true;
-                _webView.CoreWebView2.Settings.IsZoomControlEnabled = true;
-                _webView.Source = new Uri(TargetUrl);
+
+                _webView.CoreWebView2.NavigationCompleted += OnNavigationCompleted;
+                var settings = _webView.CoreWebView2.Settings;
+                settings.IsStatusBarEnabled = false;
+                settings.AreDefaultContextMenusEnabled = true;
+                settings.AreDevToolsEnabled = false;
+                settings.IsZoomControlEnabled = true;
+                _webView.Source = new Uri("https://dict.youdao.com/result?word=.");
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
                 MessageBox.Show(this, ex.Message, "加载失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                Close();
+                ExitApplication();
             }
         }
 
-        private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            _pageLoadFailed = !e.IsSuccess;
+            if (_pageLoadFailed)
+            {
+                System.Diagnostics.Debug.WriteLine($"Page navigation failed: {e.WebErrorStatus}");
+                if (NetworkInterface.GetIsNetworkAvailable())
+                {
+                    _retryTimer.Start();
+                }
+                else
+                {
+                    WatchNetwork();
+                }
+                return;
+            }
+
+            _retryTimer.Stop();
+            UnwatchNetwork();
+            if (!Visible || WindowState == FormWindowState.Minimized)
+            {
+                _ = SuspendWebViewAsync();
+            }
+        }
+
+        private void WatchNetwork()
+        {
+            if (_watchingNetwork)
+            {
+                return;
+            }
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+            _watchingNetwork = true;
+        }
+
+        private void UnwatchNetwork()
+        {
+            if (!_watchingNetwork)
+            {
+                return;
+            }
+            NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+            _watchingNetwork = false;
+        }
+
+        private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+        {
+            if (!e.IsAvailable || !IsHandleCreated || IsDisposed)
+            {
+                return;
+            }
             try
             {
-                using var document = System.Text.Json.JsonDocument.Parse(e.WebMessageAsJson);
-                var root = document.RootElement;
-                if (!root.TryGetProperty("type", out var typeProperty))
+                BeginInvoke(() =>
                 {
-                    return;
-                }
+                    UnwatchNetwork();
+                    RetryPageLoad();
+                });
+            }
+            catch (InvalidOperationException)
+            {
+                // Handle destruction raced with the network callback.
+            }
+        }
 
-                var type = typeProperty.GetString();
-                switch (type)
-                {
-                    case "ready":
-                    case "show":
-                        ShowMainWindow();
-                        ReplyToWeb("ok");
-                        break;
-                    case "toggle":
-                        ToggleVisibility();
-                        ReplyToWeb("ok");
-                        break;
-                    case "hide":
-                    case "close":
-                        HideMainWindow();
-                        ReplyToWeb("ok");
-                        break;
-                    case "exit":
-                        ReplyToWeb("ok");
-                        ExitApplication();
-                        break;
-                    case "isAutoStartEnabled":
-                        ReplyToWeb(IsAutoStartEnabled() ? "true" : "false");
-                        break;
-                    case "setAutoStartEnabled":
-                        var enabled = root.TryGetProperty("enabled", out var enabledProperty) && enabledProperty.GetBoolean();
-                        SetAutoStartEnabled(enabled);
-                        if (_notifyMenu.Items[1] is ToolStripMenuItem menuItem)
-                        {
-                            menuItem.Checked = IsAutoStartEnabled();
-                        }
-                        ReplyToWeb("ok");
-                        break;
-                }
+        private void RetryPageLoad()
+        {
+            if (!_pageLoadFailed || _webView.CoreWebView2 is null)
+            {
+                return;
+            }
+            if (!NetworkInterface.GetIsNetworkAvailable())
+            {
+                WatchNetwork();
+                return;
+            }
+
+            _retryTimer.Stop();
+            try
+            {
+                _webView.CoreWebView2.Resume();
+                _webView.CoreWebView2.Reload();
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
-                ReplyToWeb("error");
+                _retryTimer.Start();
             }
         }
 
-        private void ReplyToWeb(string message)
+        private void ToggleVisibility()
         {
-            _webView.CoreWebView2?.PostWebMessageAsString(message);
-        }
-
-        private static string LoadEmbeddedScript()
-        {
-            var assembly = Assembly.GetExecutingAssembly();
-            using var stream = assembly.GetManifestResourceStream("app.js");
-            if (stream is null)
-            {
-                return string.Empty;
-            }
-
-            using var reader = new StreamReader(stream);
-            return reader.ReadToEnd();
-        }
-
-        private void OnResize(object? sender, EventArgs e)
-        {
-            if (WindowState == FormWindowState.Minimized)
+            if (Visible && WindowState != FormWindowState.Minimized && GetForegroundWindow() == Handle)
             {
                 HideMainWindow();
-            }
-        }
-
-        private void OnFormClosing(object? sender, FormClosingEventArgs e)
-        {
-            if (e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                HideMainWindow();
-            }
-        }
-
-        private void OnShown(object? sender, EventArgs e)
-        {
-            _hasCompletedFirstShow = true;
-
-            if (_startMinimizedToTray)
-            {
-                BeginInvoke(HideMainWindow);
-            }
-        }
-
-        public void ToggleVisibility()
-        {
-            if (Visible && WindowState != FormWindowState.Minimized)
-            {
-                if (IsWindowForeground())
-                {
-                    HideMainWindow();
-                }
-                else
-                {
-                    ShowMainWindow();
-                }
             }
             else
             {
@@ -399,443 +326,232 @@ internal static class Program
             }
         }
 
-        public void ShowMainWindow()
+        private void ShowMainWindow()
         {
-            if (Opacity == 0)
-            {
-                Opacity = 1;
-            }
-
+            Opacity = 1;
             ShowInTaskbar = true;
             Show();
             WindowState = FormWindowState.Normal;
-            UpdateTitleBarButtons();
-            SetWindowPos(Handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+            SetWindowPos(Handle, -1, 0, 0, 0, 0, 0x0043);
             Activate();
-            BringToFront();
-            SetWindowPos(Handle, HwndNotTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+            SetWindowPos(Handle, -2, 0, 0, 0, 0, 0x0043);
+            SetForegroundHotKeys(true);
 
-            // 恢复 WebView2 渲染进程
-            try { _webView.CoreWebView2?.Resume(); } catch { }
-
-            _webView.Focus();
+            try
+            {
+                _webView.CoreWebView2?.Resume();
+            }
+            catch (COMException ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+            if (_pageLoadFailed)
+            {
+                RetryPageLoad();
+            }
             _ = FocusSearchInputAsync();
-        }
-
-        public void StartWindowMove(MoveDirection direction)
-        {
-            if (!Visible || WindowState == FormWindowState.Minimized)
-            {
-                return;
-            }
-
-            _currentMoveDirection = direction;
-            MoveWindowStep();
-            _moveTimer.Start();
-        }
-
-        public void StopWindowMove(MoveDirection direction)
-        {
-            if (_currentMoveDirection != direction)
-            {
-                return;
-            }
-
-            _currentMoveDirection = null;
-            _moveTimer.Stop();
         }
 
         private void HideMainWindow()
         {
-            if (!_hasCompletedFirstShow)
+            if (!_shown)
             {
                 return;
             }
-
-            _moveTimer.Stop();
+            SetForegroundHotKeys(false);
             ShowInTaskbar = false;
             WindowState = FormWindowState.Minimized;
             Hide();
+            _ = SuspendWebViewAsync();
+        }
 
-            // 挂起 WebView2 渲染进程以降低 CPU/GPU/内存占用
-            if (_webView.CoreWebView2 is not null)
+        private async Task SuspendWebViewAsync()
+        {
+            try
             {
-                _ = _webView.CoreWebView2.TrySuspendAsync();
+                if (_webView.CoreWebView2 is not null)
+                {
+                    await _webView.CoreWebView2.TrySuspendAsync();
+                }
             }
-        }
-
-        private bool IsWindowForeground()
-        {
-            return IsHandleCreated && GetForegroundWindow() == Handle;
-        }
-
-        public bool IsVisibleInForeground()
-        {
-            return Visible && WindowState != FormWindowState.Minimized && IsWindowForeground();
-        }
-
-        public void HandleHideKey(uint virtualKey)
-        {
-            if (virtualKey == VkEscape)
+            catch (Exception ex) when (ex is COMException or InvalidOperationException)
             {
-                HideMainWindow();
-                return;
+                System.Diagnostics.Debug.WriteLine(ex);
             }
-        }
-
-        private void ToggleAutoStart()
-        {
-            SetAutoStartEnabled(!IsAutoStartEnabled());
-            if (_notifyMenu.Items[1] is ToolStripMenuItem menuItem)
-            {
-                menuItem.Checked = IsAutoStartEnabled();
-            }
-        }
-
-        private void ExitApplication()
-        {
-            _notifyIcon.Visible = false;
-            _notifyIcon.Dispose();
-            _notifyMenu.Dispose();
-            _moveTimer.Dispose();
-            _cachedTitleIcon?.Dispose();
-            _webView.Dispose();
-            Instance = null;
-            Close();
-            Application.ExitThread();
         }
 
         private async Task FocusSearchInputAsync()
         {
-            if (_webView.CoreWebView2 is null)
-            {
-                return;
-            }
-
             try
             {
                 _webView.Focus();
-                await _webView.CoreWebView2.ExecuteScriptAsync(SearchInputScript);
-                _webView.Focus();
+                if (_webView.CoreWebView2 is not null)
+                {
+                    await _webView.CoreWebView2.ExecuteScriptAsync(
+                        "document.querySelector('#search_input')?.focus(); document.querySelector('#search_input')?.select(); scrollTo(0, 0)");
+                    _webView.Focus();
+                }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is COMException or InvalidOperationException)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
             }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0312)
+            {
+                var offset = (int)m.WParam switch
+                {
+                    3 => new Point(-20, 0),
+                    4 => new Point(0, -20),
+                    5 => new Point(20, 0),
+                    6 => new Point(0, 20),
+                    _ => Point.Empty
+                };
+                if (!offset.IsEmpty)
+                {
+                    Location += (Size)offset;
+                    return;
+                }
+                if ((int)m.WParam == HotKeyId)
+                {
+                    ToggleVisibility();
+                    return;
+                }
+                if ((int)m.WParam is 2 or 7)
+                {
+                    HideMainWindow();
+                    return;
+                }
+            }
+
+            if (m.Msg == 0x0084 && WindowState == FormWindowState.Normal)
+            {
+                var point = PointToClient(new Point(
+                    unchecked((short)m.LParam),
+                    unchecked((short)((long)m.LParam >> 16))));
+                var hit = GetResizeHitTest(point);
+                if (hit != 1)
+                {
+                    m.Result = hit;
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+
+        private int GetResizeHitTest(Point point)
+        {
+            const int border = 8;
+            var x = point.X <= border ? -1 : point.X >= ClientSize.Width - border ? 1 : 0;
+            var y = point.Y <= border ? -1 : point.Y >= ClientSize.Height - border ? 1 : 0;
+            return (x, y) switch
+            {
+                (-1, -1) => 13,
+                (1, -1) => 14,
+                (-1, 1) => 16,
+                (1, 1) => 17,
+                (-1, 0) => 10,
+                (1, 0) => 11,
+                (0, -1) => 12,
+                (0, 1) => 15,
+                _ => 1
+            };
+        }
+
+        private void DragWindow(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left)
+            {
+                return;
+            }
+            ReleaseCapture();
+            SendMessage(Handle, 0x00A1, 2, 0);
+        }
+
+        private void ExitApplication()
+        {
+            _exitRequested = true;
+            Close();
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                _moveTimer.Dispose();
-                _cachedTitleIcon?.Dispose();
-                _webView.Dispose();
+                UnwatchNetwork();
+                _retryTimer.Dispose();
+                _notifyIcon.Visible = false;
+                _notifyIcon.ContextMenuStrip?.Dispose();
+                _notifyIcon.Dispose();
+                _titleIconImage?.Dispose();
+                Icon?.Dispose();
             }
             base.Dispose(disposing);
         }
 
-        private static Icon? LoadApplicationIcon()
+        private static Button CreateTitleButton(string text, int width) => new()
         {
-            var assembly = Assembly.GetExecutingAssembly();
-            using var iconStream = assembly.GetManifestResourceStream("app.ico");
-            return iconStream is null ? null : new Icon(iconStream);
-        }
-
-        private Button CreateTitleBarButton(string text, int width)
-        {
-            return new Button
-            {
-                Text = text,
-                Dock = DockStyle.Right,
-                Width = width,
-                FlatStyle = FlatStyle.Flat,
-                TabStop = false,
-                Margin = Padding.Empty,
-                FlatAppearance =
-                {
-                    BorderSize = 0
-                }
-            };
-        }
-
-        private void UpdateTitleBarButtons()
-        {
-            _titleLabel.Text = Text;
-        }
-
-        private void ShowHelpDialog()
-        {
-            MessageBox.Show(
-                this,
-                "显示/隐藏快捷键：Ctrl + Shift + Win + T\n隐藏快捷键：Esc\n移动窗口快捷键：Alt + 方向键",
-                "帮助",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-        }
-
-        private void TitleBarMouseDown(object? sender, MouseEventArgs e)
-        {
-            if (e.Button != MouseButtons.Left)
-            {
-                return;
-            }
-
-            ReleaseCapture();
-            SendMessage(Handle, WmNclbuttondown, HtCaption, 0);
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == WmNchittest)
-            {
-                base.WndProc(ref m);
-                if (WindowState == FormWindowState.Normal)
-                {
-                    var clientPoint = PointToClient(new Point(
-                        unchecked((short)(long)m.LParam),
-                        unchecked((short)((long)m.LParam >> 16))));
-
-                    m.Result = (nint)GetResizeHitTest(clientPoint);
-                    if ((int)m.Result != HtClient)
-                    {
-                        return;
-                    }
-                }
-
-                return;
-            }
-
-            base.WndProc(ref m);
-        }
-
-        private int GetResizeHitTest(Point point)
-        {
-            var left = point.X <= ResizeBorderThickness;
-            var right = point.X >= ClientSize.Width - ResizeBorderThickness;
-            var top = point.Y <= ResizeBorderThickness;
-            var bottom = point.Y >= ClientSize.Height - ResizeBorderThickness;
-
-            if (left && top)
-            {
-                return HtTopLeft;
-            }
-
-            if (right && top)
-            {
-                return HtTopRight;
-            }
-
-            if (left && bottom)
-            {
-                return HtBottomLeft;
-            }
-
-            if (right && bottom)
-            {
-                return HtBottomRight;
-            }
-
-            if (left)
-            {
-                return HtLeft;
-            }
-
-            if (right)
-            {
-                return HtRight;
-            }
-
-            if (top)
-            {
-                return HtTop;
-            }
-
-            if (bottom)
-            {
-                return HtBottom;
-            }
-
-            return HtClient;
-        }
-
-        private void MoveWindowStep()
-        {
-            if (_currentMoveDirection is null)
-            {
-                _moveTimer.Stop();
-                return;
-            }
-
-            var bounds = Bounds;
-            switch (_currentMoveDirection)
-            {
-                case MoveDirection.Left:
-                    bounds.X -= WindowMoveStep;
-                    break;
-                case MoveDirection.Up:
-                    bounds.Y -= WindowMoveStep;
-                    break;
-                case MoveDirection.Right:
-                    bounds.X += WindowMoveStep;
-                    break;
-                case MoveDirection.Down:
-                    bounds.Y += WindowMoveStep;
-                    break;
-            }
-
-            Bounds = bounds;
-        }
-    }
-
-    private static void RegisterKeyboardHook()
-    {
-        if (_keyboardHookHandle != 0)
-        {
-            return;
-        }
-
-        _keyboardProc = KeyboardHookCallback;
-        var moduleHandle = GetModuleHandle(null);
-        _keyboardHookHandle = SetWindowsHookEx(WhKeyboardLl, _keyboardProc, moduleHandle, 0);
-    }
-
-    private static void UnregisterKeyboardHook()
-    {
-        if (_keyboardHookHandle == 0)
-        {
-            return;
-        }
-
-        UnhookWindowsHookEx(_keyboardHookHandle);
-        _keyboardHookHandle = 0;
-        _keyboardProc = null;
-    }
-
-    private static nint KeyboardHookCallback(int nCode, nuint wParam, nint lParam)
-    {
-        if (nCode >= 0)
-        {
-            var hookData = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
-            if ((wParam == WmKeyDown || wParam == WmSysKeyDown))
-            {
-                var isTogglePressed = hookData.VkCode == VkT
-                    && IsKeyPressed(VkControl)
-                    && IsKeyPressed(VkShift)
-                    && (IsKeyPressed(VkLWin) || IsKeyPressed(VkRWin));
-
-                if (isTogglePressed && ShellForm.Instance is not null)
-                {
-                    ShellForm.Instance.BeginInvoke(ShellForm.Instance.ToggleVisibility);
-                    return 1;
-                }
-
-                if (ShellForm.Instance is not null
-                    && ShellForm.Instance.IsVisibleInForeground()
-                    && IsHideTestKey(hookData.VkCode))
-                {
-                    ShellForm.Instance.BeginInvoke(() => ShellForm.Instance.HandleHideKey(hookData.VkCode));
-                    return 1;
-                }
-
-                if (IsKeyPressed(VkMenu) && TryGetMoveDirection(hookData.VkCode, out var moveDirection) && ShellForm.Instance is not null && ShellForm.Instance.IsVisibleInForeground())
-                {
-                    _activeMoveDirection = moveDirection;
-                    ShellForm.Instance.BeginInvoke(() => ShellForm.Instance.StartWindowMove(moveDirection));
-                    return 1;
-                }
-            }
-
-            if ((wParam == WmKeyUp || wParam == WmSysKeyUp) && ShellForm.Instance is not null)
-            {
-                if (TryGetMoveDirection(hookData.VkCode, out var releasedDirection) && _activeMoveDirection == releasedDirection)
-                {
-                    _activeMoveDirection = null;
-                    ShellForm.Instance.BeginInvoke(() => ShellForm.Instance.StopWindowMove(releasedDirection));
-                }
-
-                if (hookData.VkCode == VkMenu && _activeMoveDirection is { } activeDirection)
-                {
-                    _activeMoveDirection = null;
-                    ShellForm.Instance.BeginInvoke(() => ShellForm.Instance.StopWindowMove(activeDirection));
-                }
-            }
-        }
-
-        return CallNextHookEx(_keyboardHookHandle, nCode, wParam, lParam);
-    }
-
-    private static bool TryGetMoveDirection(uint virtualKey, out ShellForm.MoveDirection direction)
-    {
-        direction = virtualKey switch
-        {
-            VkLeft => ShellForm.MoveDirection.Left,
-            VkUp => ShellForm.MoveDirection.Up,
-            VkRight => ShellForm.MoveDirection.Right,
-            VkDown => ShellForm.MoveDirection.Down,
-            _ => default
+            Text = text,
+            Dock = DockStyle.Right,
+            Width = width,
+            FlatStyle = FlatStyle.Flat,
+            TabStop = false,
+            Margin = Padding.Empty,
+            FlatAppearance = { BorderSize = 0 }
         };
-
-        return virtualKey is VkLeft or VkUp or VkRight or VkDown;
-    }
-
-    private static bool IsHideTestKey(uint virtualKey)
-    {
-        return virtualKey == VkEscape;
-    }
-
-    private static bool IsKeyPressed(int virtualKey)
-    {
-        return (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
     }
 
     private static bool IsAutoStartEnabled()
     {
-        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath, writable: false);
-        var value = NormalizeAutoStartPath(key?.GetValue(AutoStartValueName) as string);
-        var processPath = NormalizeAutoStartPath(Environment.ProcessPath);
-        return !string.IsNullOrEmpty(processPath)
-            && string.Equals(value, processPath, StringComparison.OrdinalIgnoreCase);
+        var command = GetAutoStartCommand();
+        if (command is null)
+        {
+            return false;
+        }
+        using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
+        return string.Equals(key?.GetValue("Translate") as string, command, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void SetAutoStartEnabled(bool enabled)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath);
-        if (enabled)
+        var command = GetAutoStartCommand();
+        if (enabled && command is not null)
         {
-            var processPath = Environment.ProcessPath;
-            if (!string.IsNullOrWhiteSpace(processPath))
-            {
-                key.SetValue(AutoStartValueName, $"{QuoteCommandPath(processPath)} {AutoStartMinimizedArgument}");
-            }
+            key.SetValue("Translate", command);
         }
         else
         {
-            key.DeleteValue(AutoStartValueName, throwOnMissingValue: false);
+            key.DeleteValue("Translate", false);
         }
     }
 
-    private static string NormalizeAutoStartPath(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return string.Empty;
-        }
+    private static string? GetAutoStartCommand() => Environment.ProcessPath is { } path
+        ? $"\"{path}\" {AutoStartArgument}"
+        : null;
 
-        var normalizedValue = value.Trim();
-        var argumentIndex = normalizedValue.IndexOf($" {AutoStartMinimizedArgument}", StringComparison.OrdinalIgnoreCase);
-        if (argumentIndex >= 0)
-        {
-            normalizedValue = normalizedValue[..argumentIndex];
-        }
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint virtualKey);
 
-        return string.IsNullOrWhiteSpace(value)
-            ? string.Empty
-            : normalizedValue.Trim().Trim('"');
-    }
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnregisterHotKey(nint window, int id);
 
-    private static string QuoteCommandPath(string path)
-    {
-        return string.IsNullOrWhiteSpace(path) ? string.Empty : $"\"{path}\"";
-    }
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint window, int message, int wParam, int lParam);
 }
