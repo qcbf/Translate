@@ -79,4 +79,6 @@ cargo test --locked --release
 
 脚本验证测试和 EXE 版本后，同步更新 `Cargo.toml` 和 `Cargo.lock`，提交并一起推送分支和版本标签。[GitHub Actions](https://github.com/qcbf/Translate/actions/workflows/release.yml) 会从标签重新构建，在 [Releases](https://github.com/qcbf/Translate/releases) 发布 `Translate.exe` 和 `Translate.exe.sha256`。
 
+若标签已推送但没有触发构建，可在 Windows Release 页面选择 **Run workflow**，保留 `main` 分支并填入已有标签。工作流会检出标签对应的源码，无需再次递增版本。
+
 </details>
