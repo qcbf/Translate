@@ -1,3 +1,6 @@
+/.cargo/tools
 /.idea
 /bin
 /obj
+/scripts/__pycache__
+/target

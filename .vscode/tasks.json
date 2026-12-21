@@ -1,37 +1,14 @@
 {
-	"version": "2.0.0",
-	"tasks": [
-		{
-			"label": "publish mini",
-			"type": "shell",
-			"command": "dotnet",
-			"args": [
-				"publish",
-				"./Translate.csproj",
-				"-o",
-				"./bin/Publish"
-			],
-			"group": "build",
-			"problemMatcher": "$msCompile"
-		},
-		{
-			"label": "publish full",
-			"type": "shell",
-			"command": "dotnet",
-			"args": [
-				"publish",
-				"./Translate.csproj",
-				"-r",
-				"win-x64",
-				"--self-contained",
-				"true",
-				"-p:EnableCompressionInSingleFile=true",
-				"-p:PublishReadyToRun=false",
-				"-o",
-				"./bin/Publish"
-			],
-			"group": "build",
-			"problemMatcher": "$msCompile"
-		}
-	]
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build Translate (Release)",
+            "type": "process",
+            "command": "cmd.exe",
+            "args": ["/d", "/c", "build.cmd"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": []
+        }
+    ]
 }
